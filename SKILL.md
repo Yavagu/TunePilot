@@ -1,11 +1,11 @@
 ---
 name: windows-optimizer-mini
-description: Start a mini Windows optimization run on the local PC by verifying a fresh restore point.
+description: Start a mini Windows optimization run on the local PC by verifying a fresh restore point and asking what the PC should prioritize.
 ---
 
 # Windows Optimizer Mini
 
-Run on the local Windows PC when the user asks to start the mini optimizer. Create and verify a restore point before applying optimization changes.
+Run on the local Windows PC when the user asks to start the mini optimizer. Follow the steps in order for a full run. If the user requests a specific step, run only that step.
 
 ## 1. Request elevation and create a restore point
 
@@ -18,3 +18,10 @@ If approval is declined or the launch is blocked, state which one occurred. Ask 
 
 On success, use one line with the verified restore point's name, creation time, sequence number, and elapsed times. If blocked, use at most two short lines for the cause, what the user can do or reply, and what happens next.
 
+## 2. Choose a workload priority
+
+In a full run, ask after Step 1 verifies the restore point. Use Codex's native question picker (`request_user_input_async` or an equivalent that supports all five choices). Ask **What should this PC prioritize?** with these choices in order: **Gaming**, **Everyday work**, **Streaming**, **Video editing**, and **Office work**. Keep the picker's built-in free-text field available.
+
+The async picker returns immediately. Keep the turn active while the same picker is pending. Use the session's wait-for-reply tool if available, or call the interruptible `clock.sleep` for 30 seconds at a time and check for the reply after each wait. Continue waiting until the user answers or explicitly cancels. Use the answer as the workload priority, or stop Step 2 if the user cancels.
+
+If the picker cannot open, hold all five choices, or stay open while waiting, ask the same question with all five choices in one chat line. Resume Step 2 from the user's typed answer.
