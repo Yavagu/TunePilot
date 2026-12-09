@@ -50,19 +50,25 @@ Wait for the same process and report the removed file count and logical size, Re
 
 ## 3. Remove preinstalled apps
 
-For every workload, start as soon as Auto Disk Cleanup returns a result. Stop if shared cleanup was cancelled or blocked. For standalone app removal, verify Step 1 and go straight here. In Windows PowerShell 5.1 under the signed-in user, run [Invoke-TunePilotAppRemoval.ps1](scripts/Invoke-TunePilotAppRemoval.ps1) with `-Phase Automatic -Apply`. The automatic list is in [TunePilotApps.psd1](scripts/TunePilotApps.psd1). Run it without an extra chat confirmation. Use per-command approval if the Codex sandbox blocks Appx or WinGet. Windows may prompt for administrator access for desktop uninstallers.
+For every workload, start after Auto Disk Cleanup returns a result. Stop if shared cleanup was cancelled or blocked. For standalone app removal, verify Step 1 and go straight here. Run [Invoke-TunePilotAppRemoval.ps1](scripts/Invoke-TunePilotAppRemoval.ps1) in Windows PowerShell 5.1 under the signed-in user. From Codex's restricted shell, request per-command approval on the **first** attempt (`sandbox_permissions: "require_escalated"`). Use `-NoProfile -NonInteractive -File` for previews and `-Command` for commands with arrays. Windows may also prompt for administrator access for desktop uninstallers.
 
-Then use a normal chat message for the question below. Use `send_message_to_user_async` when available and wait for the reply, or end the turn with the question and resume the optional phase when the user answers.
+Preview the [automatic list](scripts/TunePilotApps.psd1) with `-Phase Automatic`. If the preview has no `Eligible` rows, skip both the uninstall and its approval request. Otherwise run `-Phase Automatic -Apply -OfferedApps @(…)` with only the eligible app names. In the shell approval, name the apps being uninstalled and say that uninstalling may delete local app data. A cleanup approval covers disk cleanup only. If the automatic uninstall is rejected, report the rejection reason and continue to the read-only optional inventory.
 
-> PC optimizers often flag the apps below. Which ones do you want to keep? Reply with their names, **Keep all**, or **Keep none**. I’ll remove the other eligible apps on the list.
->
-> Microsoft 365 / Office Hub, Microsoft Word, Microsoft Excel, Microsoft OneNote, Microsoft Teams, Outlook for Windows, Spotify, Xbox, Paint 3D, Microsoft Paint, Windows Sound Recorder, Microsoft Edge.
->
-> Keeping Teams also keeps its Outlook meeting add-in and Surface Hub Teams. Keeping Xbox also keeps Game Bar and the Xbox components.
+If an earlier restricted launch returned `AuthorizationManager check failed`, retry that phase once with per-command approval before diagnosing Windows policy. If the approved launch is declined, ask the user to reply **Retry app removal** to request approval again. If Windows still blocks the approved launch, report the error and ask the user to have the script allowed under their Windows policy, then reply **Retry app removal**. On retry, resume only the blocked phase.
 
-Wait for the user's reply before making optional changes. Resume at the keep list when they reply. Resolve ambiguous names before running. For **Keep all**, skip optional removal. Otherwise run the same script with `-Phase Optional -Apply -Keep @('Microsoft Teams', 'Xbox')` using the exact names they chose, or `-Phase Optional -Apply -KeepNone` for an explicit **Keep none**. A blank or cancelled reply leaves the optional apps installed. When launching a separate Windows PowerShell process, pass arrays inside a PowerShell command.
+Run the script with `-Phase Optional` for a read-only inventory. Use `Choices` to print a numbered list of installed, removable apps in normal chat. Microsoft Edge is eligible via the regular uninstaller or the verified stable Edge Setup fallback. Briefly note installed items with only `Skipped` results. When BitLocker is detected, mention its separate Windows-drive action below. If `Choices` is empty, report that there are no optional apps to remove. Otherwise use `send_message_to_user_async` when available and wait for the reply, or end the turn with the question and resume when the user answers.
+
+> Which of these installed apps do you want to keep? Reply with their numbers or names, **Keep all**, or **Keep none**. I’ll remove the other apps on this list.
+
+When offered, say that Teams includes its Outlook meeting add-in and Surface Hub Teams, and Xbox includes Game Bar and Xbox components.
+
+Wait for the reply. Resolve numbers against the exact list already shown, including when a reply mixes numbers and names. Clarify unknown or ambiguous choices. For **Keep all** or cancellation, end the phase. Otherwise invoke `-Phase Optional -Apply -OfferedApps @(...)` with the exact names shown. Pass the chosen names as `-Keep @(...)` or use `-KeepNone` for an explicit **Keep none**. In the shell approval, name only the apps selected for uninstall and mention possible local app data loss. For the Edge Setup fallback, ask the user to close Edge windows if they are open. The fallback uses Windows elevation and leaves Edge profile data out of its uninstall request.
 
 Summarize removed apps and anything skipped or failed. Windows-protected packages, AppLocker, and bundled desktop Office apps have no standalone uninstall in this flow. Give the removal journal path for each applied phase. Running either phase without `-Apply` previews it.
+
+### BitLocker on the Windows drive
+
+BitLocker is drive encryption. Handle **Turn off BitLocker** as a separate, explicit request, independent of the app keep list. Tell the user it decrypts the Windows drive and request shell approval that names this change. Run [Invoke-TunePilotBitLocker.ps1](scripts/Invoke-TunePilotBitLocker.ps1) with `-Action Disable`. The script uses native Windows elevation, checks the OS volume first, and reports whether decryption started or the drive was already decrypted. Use `-Action Status` for progress and `-Action Restore` to open the Windows BitLocker setup for re-encryption and recovery-key backup.
 
 ### Reinstall an app
 

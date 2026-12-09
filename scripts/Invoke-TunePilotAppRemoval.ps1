@@ -4,6 +4,7 @@ param(
     [ValidateSet('Automatic', 'Optional')] [string] $Phase,
     [Parameter(ParameterSetName = 'Remove')] [string[]] $Keep,
     [Parameter(ParameterSetName = 'Remove')] [switch] $KeepNone,
+    [Parameter(ParameterSetName = 'Remove')] [ValidateNotNullOrEmpty()] [string[]] $OfferedApps,
     [Parameter(Mandatory, ParameterSetName = 'Restore')] [string] $Journal,
     [Parameter(ParameterSetName = 'Restore')] [string[]] $App,
     [Parameter(ParameterSetName = 'Restore')] [switch] $All,
@@ -16,6 +17,7 @@ $windowsUser = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $appPackageTypes = 'Main', 'Bundle', 'Framework'
 $teamsAddInName = 'Microsoft Teams Meeting Add-in for Microsoft Office'
 $teamsAddInHelp = 'https://learn.microsoft.com/en-us/troubleshoot/microsoftteams/meetings/resolve-teams-meeting-add-in-issues'
+$edgeFallback = Join-Path $PSScriptRoot 'Invoke-TunePilotEdgeFallback.ps1'
 
 function Get-DesktopPrograms {
     $roots = @{
@@ -48,6 +50,21 @@ function New-AppResult($Name, $Type, $Identity, $Scope, $Status, $Detail) {
     [pscustomobject]@{ Name = $Name; Type = $Type; Identity = $Identity; Scope = $Scope; Status = $Status; Detail = $Detail }
 }
 
+function Test-DesktopOfficeApp([string] $Executable) {
+    $roots = @(
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths'
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths'
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths'
+    )
+    foreach ($appPaths in $roots) {
+        $key = Get-Item -LiteralPath "$appPaths\$Executable" -ErrorAction SilentlyContinue
+        if (-not $key) { continue }
+        $path = $key.GetValue('')
+        if ($path -and (Test-Path -LiteralPath $path.Trim('"') -PathType Leaf)) { return $true }
+    }
+    return $false
+}
+
 function Get-RemovalPlan {
     param($Packages, $DesktopPrograms, $RequestedApps)
 
@@ -59,6 +76,15 @@ function Get-RemovalPlan {
         }
         if ($entry.Reason) {
             New-AppResult $name $null $null $null 'Skipped' $entry.Reason
+            continue
+        }
+        if ($entry.ProtectedReason) {
+            $systemPath = Join-Path ([Environment]::GetFolderPath('Windows')) $entry.SystemFile
+            if ((Test-Path -LiteralPath $systemPath -PathType Leaf) -or ($Packages | Where-Object { $_.PackageFamilyName -in $entry.Appx })) {
+                New-AppResult $name 'WindowsComponent' $null 'machine' 'Skipped' $entry.ProtectedReason
+            } else {
+                New-AppResult $name $null $null $null 'Absent' $null
+            }
             continue
         }
 
@@ -81,15 +107,20 @@ function Get-RemovalPlan {
                 if (-not $desktop.Id) {
                     New-AppResult $name 'Desktop' $null $scope 'Skipped' "Use Installed apps for this desktop edition. Official site: $($desktop.Url)"
                 } elseif ($matches | Where-Object { $_.Scope -eq $scope -and ($_.NoRemove -eq 1 -or -not $_.UninstallString) }) {
-                    New-AppResult $name 'Desktop' $desktop.Id $scope 'Skipped' 'Windows does not expose an uninstaller for this installation.'
+                    if ($desktop.Id -eq 'Microsoft.Edge' -and $scope -eq 'machine') {
+                        $fallback = & $edgeFallback
+                        New-AppResult $name 'Desktop' $desktop.Id $scope $fallback.Status $fallback.Detail
+                    } else {
+                        New-AppResult $name 'Desktop' $desktop.Id $scope 'Skipped' 'Windows does not expose an uninstaller for this installation.'
+                    }
                 } else {
                     New-AppResult $name 'Desktop' $desktop.Id $scope 'Eligible' $null
                 }
             }
         }
-        if ($entry.OfficeSuite -and (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration')) {
+        if ($entry.OfficeExe -and (Test-DesktopOfficeApp $entry.OfficeExe)) {
             $found = $true
-            New-AppResult $name 'Desktop' 'Office suite' 'machine' 'Skipped' 'This desktop Office suite is serviced together.'
+            New-AppResult $name 'Desktop' 'Office suite' $null 'Skipped' 'This desktop Office application is outside the Store app uninstall.'
         }
         if ($entry.TeamsAddIn) {
             foreach ($item in ($DesktopPrograms | Where-Object DisplayName -EQ $teamsAddInName)) {
@@ -103,6 +134,20 @@ function Get-RemovalPlan {
             }
         }
         if (-not $found) { New-AppResult $name $null $null $null 'Absent' $null }
+    }
+}
+
+function Invoke-EdgeFallback {
+    $reportName = 'tunepilot-edge-' + [guid]::NewGuid().ToString('N') + '.json'
+    $reportPath = Join-Path $PSScriptRoot $reportName
+    $powerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = '-NoProfile -NonInteractive -File "{0}" -Apply -ExpectedUserSid {1} -ReportName {2}' -f $edgeFallback, $windowsUser, $reportName
+    try {
+        $null = Start-Process -FilePath $powerShell -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { throw 'The elevated Edge helper returned no result.' }
+        Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } finally {
+        if (Test-Path -LiteralPath $reportPath -PathType Leaf) { Remove-Item -LiteralPath $reportPath }
     }
 }
 
@@ -122,8 +167,16 @@ function Remove-CatalogApp($item, $entry) {
         'Desktop' {
             $current = @(Get-DesktopPrograms | Where-Object { $_.DisplayName -in $entry.Desktop.Names -and $_.Publisher -in $entry.Desktop.Publishers -and $_.Scope -eq $item.Scope })
             if (-not $current) { $item.Status = 'Absent'; return }
-            if ($current | Where-Object { $_.NoRemove -eq 1 -or -not $_.UninstallString }) { throw 'Windows does not expose an uninstaller for this installation.' }
-            Invoke-WinGet @('uninstall', '--id', $entry.Desktop.Id, '--exact', '--scope', $item.Scope, '--source', 'winget', '--silent', '--disable-interactivity')
+            if ($current | Where-Object { $_.NoRemove -eq 1 -or -not $_.UninstallString }) {
+                if ($entry.Desktop.Id -ne 'Microsoft.Edge' -or $item.Scope -ne 'machine') {
+                    throw 'Windows does not expose an uninstaller for this installation.'
+                }
+                $fallback = Invoke-EdgeFallback
+                if ($fallback.Status -ne 'Removed') { throw $fallback.Detail }
+                $item.Detail = $fallback.Detail
+            } else {
+                Invoke-WinGet @('uninstall', '--id', $entry.Desktop.Id, '--exact', '--scope', $item.Scope, '--source', 'winget', '--silent', '--disable-interactivity')
+            }
             if (Get-DesktopPrograms | Where-Object { $_.DisplayName -in $entry.Desktop.Names -and $_.Publisher -in $entry.Desktop.Publishers -and $_.Scope -eq $item.Scope }) {
                 throw 'The desktop program is still registered in Windows.'
             }
@@ -226,14 +279,22 @@ try {
         if (-not $ownsMutex) { throw 'Another TunePilot app change is running for this Windows account.' }
     }
     if ($PSCmdlet.ParameterSetName -eq 'Remove') {
+        $requestedApps = $catalog[$Phase]
         if ($Phase -eq 'Automatic' -and ($Keep -or $KeepNone)) { throw 'The keep list applies only to the Optional phase.' }
+        if ($Apply -and -not $OfferedApps) { throw 'Supply -OfferedApps with the app names from the phase preview.' }
+        if ($OfferedApps) {
+            $requestedApps = @{}
+            foreach ($name in $OfferedApps) {
+                if (-not $catalog[$Phase].ContainsKey($name)) { throw "Unknown offered app: $name" }
+                $requestedApps[$name] = $catalog[$Phase][$name]
+            }
+        }
         if ($Phase -eq 'Optional') {
             if (($KeepNone -and $Keep) -or ($Apply -and -not ($KeepNone -or $Keep))) { throw 'Supply an explicit keep list or -KeepNone.' }
             foreach ($name in $Keep) {
-                if (-not $catalog.Optional.ContainsKey($name)) { throw "Unknown keep-list app: $name" }
+                if (-not $requestedApps.ContainsKey($name)) { throw "The keep-list app was not offered: $name" }
             }
         }
-        $requestedApps = $catalog[$Phase]
         $packages = @(Get-AppxPackage -PackageTypeFilter $appPackageTypes)
         $results = @(Get-RemovalPlan -Packages $packages -DesktopPrograms @(Get-DesktopPrograms) -RequestedApps $requestedApps)
         $eligible = @($results | Where-Object Status -EQ 'Eligible')
@@ -284,7 +345,18 @@ try {
             }
         }
     }
-    [pscustomobject]@{ Journal = $Journal; Results = $results } | ConvertTo-Json -Depth 4
+    $report = [ordered]@{ Journal = $Journal; Results = $results }
+    if ($Phase -eq 'Optional' -and -not $Apply) {
+        $choiceNames = @($results | Where-Object Status -EQ 'Eligible' | Select-Object -ExpandProperty Name -Unique)
+        $number = 0
+        $report.Choices = @(foreach ($name in $catalog.OptionalOrder) {
+            if ($name -in $choiceNames) {
+                $number++
+                [pscustomobject]@{ Number = $number; Name = $name }
+            }
+        })
+    }
+    [pscustomobject] $report | ConvertTo-Json -Depth 4
 } finally {
     if ($writer) { $writer.Dispose() }
     if ($ownsMutex) { $mutex.ReleaseMutex() }

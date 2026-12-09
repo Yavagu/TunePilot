@@ -60,14 +60,20 @@
         }
         'AppLocker' = @{ Reason = 'AppLocker is Windows application-control policy.' }
     }
+    OptionalOrder = @(
+        'Microsoft 365 / Office Hub', 'Microsoft Word', 'Microsoft Excel', 'Microsoft OneNote',
+        'Microsoft Teams', 'Outlook for Windows', 'Spotify', 'Xbox', 'Paint 3D', 'Microsoft Paint',
+        'Windows Sound Recorder', 'Microsoft Edge', 'BitLocker', 'Windows Camera', 'Microsoft Photos',
+        'Calculator', 'Clock', 'Secure Assessment Browser'
+    )
     Optional = @{
         'Microsoft 365 / Office Hub' = @{ Appx = @('Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe') }
-        'Microsoft Word' = @{ Appx = @('Microsoft.Office.Word_8wekyb3d8bbwe'); OfficeSuite = $true }
-        'Microsoft Excel' = @{ Appx = @('Microsoft.Office.Excel_8wekyb3d8bbwe'); OfficeSuite = $true }
+        'Microsoft Word' = @{ Appx = @('Microsoft.Office.Word_8wekyb3d8bbwe'); OfficeExe = 'WINWORD.EXE' }
+        'Microsoft Excel' = @{ Appx = @('Microsoft.Office.Excel_8wekyb3d8bbwe'); OfficeExe = 'EXCEL.EXE' }
         'Microsoft OneNote' = @{
             Appx = @('Microsoft.Office.OneNote_8wekyb3d8bbwe')
             Store = @{ 'Microsoft.Office.OneNote_8wekyb3d8bbwe' = '9WZDNCRFHVJL' }
-            OfficeSuite = $true
+            OfficeExe = 'ONENOTE.EXE'
         }
         'Microsoft Teams' = @{
             Appx = @('MSTeams_8wekyb3d8bbwe', 'MicrosoftTeams_8wekyb3d8bbwe', 'Microsoft.MicrosoftTeamsforSurfaceHub_8wekyb3d8bbwe')
@@ -95,6 +101,31 @@
         'Windows Sound Recorder' = @{ Appx = @('Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe'); Store = @{ 'Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe' = '9WZDNCRFHWKN' } }
         'Microsoft Edge' = @{
             Desktop = @{ Id = 'Microsoft.Edge'; Names = @('Microsoft Edge'); Publishers = @('Microsoft Corporation'); Url = 'https://www.microsoft.com/edge/download' }
+        }
+        'BitLocker' = @{
+            SystemFile = 'System32\manage-bde.exe'
+            ProtectedReason = 'BitLocker is managed by the separate Windows-drive encryption flow.'
+        }
+        'Windows Camera' = @{
+            Appx = @('Microsoft.WindowsCamera_8wekyb3d8bbwe')
+            Store = @{ 'Microsoft.WindowsCamera_8wekyb3d8bbwe' = '9WZDNCRFJBBG' }
+        }
+        'Microsoft Photos' = @{
+            Appx = @('Microsoft.Windows.Photos_8wekyb3d8bbwe')
+            Store = @{ 'Microsoft.Windows.Photos_8wekyb3d8bbwe' = '9WZDNCRFJBH4' }
+        }
+        'Calculator' = @{
+            Appx = @('Microsoft.WindowsCalculator_8wekyb3d8bbwe')
+            Store = @{ 'Microsoft.WindowsCalculator_8wekyb3d8bbwe' = '9WZDNCRFHVN5' }
+        }
+        'Clock' = @{
+            Appx = @('Microsoft.WindowsAlarms_8wekyb3d8bbwe')
+            Store = @{ 'Microsoft.WindowsAlarms_8wekyb3d8bbwe' = '9WZDNCRFJ3PR' }
+        }
+        'Secure Assessment Browser' = @{
+            Appx = @('Microsoft.Windows.SecureAssessmentBrowser_cw5n1h2txyewy')
+            SystemFile = 'SystemApps\Microsoft.Windows.SecureAssessmentBrowser_cw5n1h2txyewy\SecureAssessmentBrowser.exe'
+            ProtectedReason = 'Secure Assessment Browser is the Windows Take a Test system component.'
         }
     }
 }
