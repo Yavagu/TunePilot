@@ -1,6 +1,6 @@
 ---
 name: windows-optimizer-mini
-description: Start a mini Windows optimization run on the local PC by verifying a fresh restore point and asking what the PC should prioritize.
+description: Optimize a local Windows PC with a verified restore point, a workload picker, and shared temporary-file cleanup.
 ---
 
 # Windows Optimizer Mini
@@ -22,6 +22,28 @@ On success, use one line with the verified restore point's name, creation time, 
 
 In a full run, ask after Step 1 verifies the restore point. Use Codex's native question picker (`request_user_input_async` or an equivalent that supports all five choices). Ask **What should this PC prioritize?** with these choices in order: **Gaming**, **Everyday work**, **Streaming**, **Video editing**, and **Office work**. Keep the picker's built-in free-text field available.
 
-The async picker returns immediately. Keep the turn active while the same picker is pending. Use the session's wait-for-reply tool if available, or call the interruptible `clock.sleep` for 30 seconds at a time and check for the reply after each wait. Continue waiting until the user answers or explicitly cancels. Use the answer as the workload priority, or stop Step 2 if the user cancels.
+The async picker returns immediately. Keep the turn active while the same picker is pending. Use the session's wait-for-reply tool if available, or call the interruptible `clock.sleep` for 30 seconds at a time and check for the reply after each wait. Route the answer to the matching workload, or stop Step 2 if the user cancels. For a custom workload, keep the answer and use the same shared cleanup.
 
 If the picker cannot open, hold all five choices, or stay open while waiting, ask the same question with all five choices in one chat line. Resume Step 2 from the user's typed answer.
+
+### Workload routes
+
+Each route starts with shared cleanup.
+
+- **2a. Gaming**
+- **2b. Everyday work**
+- **2c. Streaming**
+- **2d. Video editing**
+- **2e. Office work**
+
+### Shared cleanup
+
+Use the verified restore point from Step 1. If it is missing, ask the user to run Step 1 first. Defer while a known setup, update, stream, or render is active. Otherwise say **I’ll run Quick Cleanup and empty your Recycle Bin. Select Yes in the Windows elevation prompt.** Immediately run [Start-TunePilotCleanup.ps1](scripts/Start-TunePilotCleanup.ps1) with `-RestorePointSequenceNumber` and `-RestorePointDescription`. From Codex's restricted Windows shell, request per-command approval on the first launch attempt.
+
+The launcher uses the native Windows elevation prompt and opens a visible PowerShell 5.1 window titled **TunePilot Helper**. The helper draws its green ASCII banner one line at a time and reports progress in the same window. For a preview, run [Invoke-SharedCleanup.ps1](scripts/Invoke-SharedCleanup.ps1) without `-Apply`. Preserve the host's PowerShell policy and report any block.
+
+Quick Cleanup covers eligible files at least two days old in the Temp folders, Windows Update downloads, Edge and Chrome default-profile caches, and Explorer databases. It also covers Prefetch files, crash dumps, and selected Windows and Internet cache logs at least 14 days old. Browser caches require the corresponding browser to be closed. Update downloads are deferred while Windows Update, BITS, or Windows Modules Installer is running. The helper skips linked folders and files that fail the lock check.
+
+The helper preserves the Windows user `Caches` directory, Defender logs, PowerShell command history, and WebCache database transaction logs. It then empties the current user's Recycle Bin and runs Windows Disk Cleanup for **Thumbnail Cache** with a temporary profile.
+
+Wait for the same process and report the removed file count and logical size, Recycle Bin status, Disk Cleanup status, and any issue. If interrupted, check the existing result and process before retrying.
