@@ -1,26 +1,27 @@
 ---
 name: windows-optimizer-mini
-description: Optimize a local Windows PC with a verified restore point, a workload picker, cleanup, and an app keep list. Reinstall apps removed by the optimizer.
+description: Optimize a local Windows PC with a verified restore point, registry backup, workload picker, cleanup, and an app keep list. Reinstall apps removed by the optimizer.
 ---
 
 # Windows Optimizer Mini
 
 Run on the local Windows PC when the user asks to start the mini optimizer. Follow the steps in order for a full run. If the user requests a specific step, run only that step.
 
-## 1. Request elevation and create a restore point
+## 1. Create a restore point and back up the registry
 
-1. When the user asks to run this step, say **I’ll create and verify a restore point. Select Yes if Windows asks for administrator access.** Immediately submit the restore-point command. From Codex's restricted Windows shell, request per-command approval on the first launch attempt. Start Windows PowerShell 5.1 with `Start-Process -Verb RunAs` so Windows can prompt for elevation. Use an already elevated Windows PowerShell 5.1 session if available.
-2. In that same elevated call, confirm a Windows 10 or 11 client using the installation type and build under `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion` and verify the administrator token with `WindowsPrincipal.IsInRole`. Run `Checkpoint-Computer` once with a unique run description and `-RestorePointType MODIFY_SETTINGS`, then query `Get-ComputerRestorePoint` once and verify the matching new point. Time creation and verification separately with `Stopwatch`. Use the same query results to identify the latest point if needed to explain a creation limit. If the launcher cannot capture output, use a local result file unique to this run.
+Say **I’ll create a restore point and back up the registry. Select Yes if Windows asks for administrator access.** Immediately run [Start-TunePilotRecovery.ps1](scripts/Start-TunePilotRecovery.ps1) in Windows PowerShell 5.1. From Codex's restricted Windows shell, request per-command approval on the first attempt for both actions. Use the existing PowerShell policy.
 
-If the command is still running, wait on the same tool session for up to 30 seconds per poll. Require a verified restore point before applying optimization changes. If the outcome is uncertain after the process exits, query the restore-point list before retrying.
+The visible **TunePilot Helper** window uses the same green ASCII banner as cleanup and one Windows elevation prompt when needed. It creates and verifies the restore point, then uses Windows `reg save` for the SYSTEM, SOFTWARE, and signed-in user's hives, including the user's Classes hive when loaded. It saves each run with a manifest under `%LOCALAPPDATA%\TunePilot\RegistryBackups`. Report the verified restore point name and sequence number and link the backup folder.
+
+Wait on the same tool session while it runs, for up to 30 seconds per poll. Require a verified restore point before applying optimization changes. If the outcome is uncertain, check the helper result, the backup manifest, and the restore-point list before retrying.
 
 If approval is declined or the launch is blocked, state which one occurred. Ask for `Retry elevation` to request approval again if the blocker can be resolved, or `Read-only` for a brief summary of read-only PC checks. If System Protection is off, ask the user to open **Create a restore point → Configure** for the Windows drive, turn on System Protection, and reply `Ready`. If Windows reports its creation limit, give the earliest retry time if known and ask for `Ready` after that time. On `Ready`, recheck the blocker and attempt creation when eligible.
 
-On success, use one line with the verified restore point's name, creation time, sequence number, and elapsed times. If blocked, use at most two short lines for the cause, what the user can do or reply, and what happens next.
+If the registry backup is incomplete, give the cause and offer **Retry registry backup**. On that reply, pass the verified point's `-RestorePointSequenceNumber` and `-RestorePointDescription` to the same launcher to retry the backup alone. If the restore point is blocked, use at most two short lines for the cause, the user's next action, and what TunePilot will do after it.
 
 ## 2. Choose a workload priority
 
-In a full run, ask after Step 1 verifies the restore point. Use Codex's native question picker (`request_user_input_async` or an equivalent that supports all five choices). Ask **What should this PC prioritize?** with these choices in order: **Gaming**, **Everyday work**, **Streaming**, **Video editing**, and **Office work**. Keep the picker's built-in free-text field available.
+In a full run, ask after the recovery helper exits and Step 1 has a verified restore point. Use Codex's native question picker (`request_user_input_async` or an equivalent that supports all five choices). Ask **What should this PC prioritize?** with these choices in order: **Gaming**, **Everyday work**, **Streaming**, **Video editing**, and **Office work**. Keep the picker's built-in free-text field available.
 
 The async picker returns immediately. Keep the turn active while the same picker is pending. Use the session's wait-for-reply tool if available, or call the interruptible `clock.sleep` for 30 seconds at a time and check for the reply after each wait. Route the answer to the matching workload, or stop Step 2 if the user cancels. For a custom workload, keep the answer and use the same shared cleanup.
 
@@ -38,15 +39,17 @@ Each route starts with shared cleanup.
 
 ### Shared cleanup
 
-Use the verified restore point from Step 1. If it is missing, ask the user to run Step 1 first. Defer while a known setup, update, stream, or render is active. Otherwise say **I’ll run Quick Cleanup, empty your Recycle Bin, and run Disk Cleanup for thumbnails and superseded Windows update files. Select Yes in the Windows elevation prompt.** Immediately run [Start-TunePilotCleanup.ps1](scripts/Start-TunePilotCleanup.ps1) with `-RestorePointSequenceNumber` and `-RestorePointDescription`. From Codex's restricted Windows shell, request per-command approval on the first launch attempt.
+Use the verified restore point from Step 1. If it is missing, ask the user to run Step 1 first. Defer shared cleanup while a known setup, stream, or render is active. For Windows Update activity, let the helper check and defer the affected targets. Say **I’ll run Quick Cleanup for temporary files and old update downloads, empty your Recycle Bin, and run Disk Cleanup. Select Yes in the Windows elevation prompt.** Immediately run [Start-TunePilotCleanup.ps1](scripts/Start-TunePilotCleanup.ps1) with `-RestorePointSequenceNumber` and `-RestorePointDescription`. From Codex's restricted Windows shell, request per-command approval on the first launch attempt.
 
 The launcher uses one native Windows elevation prompt for both cleanups and opens a visible PowerShell 5.1 window titled **TunePilot Helper**. The helper draws its green ASCII banner one line at a time and reports progress in the same window. For a preview, run [Invoke-SharedCleanup.ps1](scripts/Invoke-SharedCleanup.ps1) without `-Apply`. Preserve the host's PowerShell policy and report any block.
 
-Quick Cleanup includes read-only, hidden, and system-marked files in the Temp folders once both creation and last modification are at least two days old. It skips links and files that fail the lock check. The two-day cutoff also applies to eligible Windows Update downloads, Edge and Chrome default-profile caches, and Explorer databases. Prefetch, crash dumps, and selected Windows and Internet cache logs use 14 days. Browser caches require the corresponding browser to be closed. Update downloads are deferred while Windows Update, BITS, or Windows Modules Installer is running.
+Quick Cleanup includes read-only, hidden, and system-marked files in the Temp folders once both creation and last modification are at least two days old. It skips links and files that fail the lock check. The two-day cutoff also applies to eligible Windows Update downloads, Edge and Chrome default-profile caches, and Explorer databases. Prefetch, crash dumps, and selected Windows and Internet cache logs use 14 days. Browser caches require the corresponding browser to be closed.
+
+The old update download target is limited to the Windows `SoftwareDistribution\Download` folder. The helper checks for an installation, a servicing worker, unfinished downloads, or a pending update restart before deleting eligible files. A running idle service is allowed. It retries a busy check once after two seconds and keeps update services running.
 
 The helper preserves the Windows user `Caches` directory, Defender logs, PowerShell command history, and WebCache database transaction logs. It then empties the current user's Recycle Bin and runs Windows Disk Cleanup for **Thumbnail Cache** and **Windows Update Cleanup** with a temporary profile. If Windows servicing is active or an update restart is pending, skip Windows Update Cleanup and report why.
 
-Wait for the same process and report the removed file count and logical size, Recycle Bin status, Disk Cleanup status, and any issue. If interrupted, check the existing result and process before retrying.
+Wait for the same process and report the removed file count and logical size, Recycle Bin status, Disk Cleanup status, and any issue. Use `QuickCleanup.WindowsUpdateDownloads` for the specific reason if old update downloads were deferred or only partially cleaned. If blocked by an update, tell the user to finish the update or its requested restart, then rerun shared cleanup. If interrupted, check the existing result and process before retrying.
 
 ## 3. Remove preinstalled apps
 

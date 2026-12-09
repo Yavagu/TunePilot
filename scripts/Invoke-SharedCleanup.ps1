@@ -10,26 +10,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Show-TunePilotBanner {
-    $Host.UI.RawUI.WindowTitle = 'TunePilot Helper'
-    $Host.UI.RawUI.BackgroundColor = 'Black'
-    $Host.UI.RawUI.ForegroundColor = 'Green'
-    Clear-Host
-    $banner = @'
-  _____                 ____  _ _       _
- |_   _|   _ _ __   ___|  _ \(_) | ___ | |_
-   | || | | | '_ \ / _ \ |_) | | |/ _ \| __|
-   | || |_| | | | |  __/  __/| | | (_) | |_
-   |_| \__,_|_| |_|\___|_|   |_|_|\___/ \__|
-                 H E L P E R
-'@
-    foreach ($line in ($banner -split '\r?\n')) {
-        Write-Host $line -ForegroundColor Green
-        Start-Sleep -Milliseconds 65
-    }
-    Write-Host ''
-}
-
 function Write-CleanupStatus {
     param([string] $Message)
 
@@ -116,7 +96,6 @@ function Get-QuickCleanupTargets {
     if ($windows) {
         New-CleanupTarget 'Windows memory dump' $windows -Pattern 'MEMORY.DMP' -Days 14
         New-CleanupTarget 'Windows minidumps' (Join-Path $windows 'Minidump') -Pattern '*.dmp' -Days 14
-        New-CleanupTarget 'Windows Update downloads' (Join-Path $windows 'SoftwareDistribution\Download') -Recursive -UpdateDownloads
         New-CleanupTarget 'Prefetch files' (Join-Path $windows 'Prefetch') -Pattern '*.pf' -Days 14
         New-CleanupTarget 'Top-level Windows logs' (Join-Path $windows 'Logs') -Pattern '*.log' -Days 14
         New-CleanupTarget 'Archived CBS logs' (Join-Path $windows 'Logs\CBS') -Pattern 'CbsPersist*.log' -Days 14
@@ -124,6 +103,7 @@ function Get-QuickCleanupTargets {
         New-CleanupTarget 'MoSetup logs' (Join-Path $windows 'Logs\MoSetup') -Pattern '*.log' -Days 14
         New-CleanupTarget 'Panther setup logs' (Join-Path $windows 'Panther') -Pattern '*.log' -Days 14
         New-CleanupTarget 'DISM servicing logs' (Join-Path $windows 'Logs\DISM') -Pattern '*.log' -Days 14
+        New-CleanupTarget 'Windows Update downloads' (Join-Path $windows 'SoftwareDistribution\Download') -Recursive -UpdateDownloads -Force
     }
 }
 
@@ -133,9 +113,70 @@ function Assert-CleanupTargetIdle {
     if ($Target.BrowserProcess -and (Get-Process -Name $Target.BrowserProcess -ErrorAction SilentlyContinue)) {
         throw 'The browser is running. Close it before retrying this cache cleanup.'
     }
-    if ($Target.UpdateDownloads) {
-        $busy = @(Get-Service -Name wuauserv, BITS, TrustedInstaller | Where-Object Status -NE Stopped)
-        if ($busy.Count -gt 0) { throw 'Windows Update, BITS, or Windows Modules Installer is active. Retry after it finishes.' }
+}
+
+function Test-UpdateRestartPending {
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+        (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+}
+
+function Get-UpdateDownloadBlocker {
+    param([string] $DownloadPath)
+
+    $check = 'Windows restart and servicing status'
+    try {
+        if (Test-UpdateRestartPending) {
+            return [pscustomobject]@{ Status = 'RestartRequired'; Reason = 'Windows Update is waiting for a restart.' }
+        }
+        $worker = Get-Process -Name TiWorker, Dism, DismHost, setuphost, setupplatform, WindowsUpdateBox -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($worker) {
+            return [pscustomobject]@{ Status = 'Busy'; Reason = "Windows servicing worker $($worker.ProcessName) is running." }
+        }
+        $check = 'update service status'
+        $services = Get-Service -Name wuauserv, BITS, DoSvc -ErrorAction Stop
+        $transition = $services | Where-Object { $_.Status -like '*Pending' } | Select-Object -First 1
+        if ($transition) {
+            return [pscustomobject]@{ Status = 'Busy'; Reason = "$($transition.DisplayName) is changing state ($($transition.Status))." }
+        }
+        if ($services | Where-Object { $_.Name -eq 'wuauserv' -and $_.Status -ne 'Stopped' }) {
+            $check = 'Windows Update installation status'
+            $installer = New-Object -ComObject Microsoft.Update.Installer
+            try {
+                if ($installer.IsBusy) {
+                    return [pscustomobject]@{ Status = 'Busy'; Reason = 'Windows Update is installing or uninstalling an update.' }
+                }
+            } finally {
+                if ([Runtime.InteropServices.Marshal]::IsComObject($installer)) {
+                    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+                }
+            }
+        }
+        if ($services | Where-Object { $_.Name -eq 'BITS' -and $_.Status -ne 'Stopped' }) {
+            $check = 'BITS transfers'
+            $prefix = $DownloadPath.TrimEnd('\') + '\'
+            $jobs = Get-BitsTransfer -AllUsers -ErrorAction Stop | Where-Object {
+                $_.JobState -in 'Queued', 'Connecting', 'Transferring', 'Transferred', 'Suspended', 'TransientError'
+            }
+            $cacheTransfer = $jobs.FileList | Where-Object {
+                $_.LocalName -and $_.LocalName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+            } | Select-Object -First 1
+            if ($cacheTransfer) {
+                return [pscustomobject]@{ Status = 'Busy'; Reason = 'BITS has an unfinished transfer into the Windows Update download folder.' }
+            }
+        }
+        if ($services | Where-Object { $_.Name -eq 'DoSvc' -and $_.Status -ne 'Stopped' }) {
+            $check = 'Delivery Optimization transfers'
+            $download = Get-DeliveryOptimizationStatus -ErrorAction Stop | Where-Object {
+                $_.Status -eq 'Downloading' -or
+                    ($_.Status -eq 'Paused' -and ($_.FileSize -le 0 -or $_.TotalBytesDownloaded -lt $_.FileSize))
+            } | Select-Object -First 1
+            if ($download) {
+                return [pscustomobject]@{ Status = 'Busy'; Reason = 'Delivery Optimization has an unfinished download.' }
+            }
+        }
+    } catch {
+        return [pscustomobject]@{ Status = 'CheckFailed'; Reason = "Could not verify $check. $($_.Exception.Message)" }
     }
 }
 
@@ -170,8 +211,14 @@ function Invoke-QuickCleanup {
     $removed = 0
     $bytes = 0L
     $issues = [Collections.Generic.List[string]]::new()
+    $downloadReport = $null
 
     foreach ($target in $Targets) {
+        if ($target.UpdateDownloads) {
+            $downloadReport = [pscustomobject]@{
+                Status = 'NotFound'; Candidates = 0; FilesRemoved = 0; FileBytesRemoved = 0; Reason = $null
+            }
+        }
         try {
             if (-not (Test-Path -LiteralPath $target.Path -PathType Container)) { continue }
             if (-not (Test-LocalCleanupFolder $target.Path)) { throw 'Folder is unavailable, redirected, or linked.' }
@@ -179,12 +226,28 @@ function Invoke-QuickCleanup {
             Write-CleanupStatus "Checking $($target.Name)..."
             $cutoff = [datetime]::UtcNow.AddDays(-$target.Days)
             $nextActivityCheck = [datetime]::UtcNow.AddSeconds(2)
+            $checkedDownloads = $false
+            $issuesBeforeTarget = $issues.Count
             Get-CleanupFiles $target $issues | ForEach-Object {
                 $file = $_
                 if (-not (Test-OldCleanupFile $file $cutoff $target)) { return }
                 $eligible++
+                if ($target.UpdateDownloads) { $downloadReport.Candidates++ }
                 if (-not $Apply) { return }
-                if (($target.BrowserProcess -or $target.UpdateDownloads) -and [datetime]::UtcNow -ge $nextActivityCheck) {
+                if ($target.UpdateDownloads -and (-not $checkedDownloads -or [datetime]::UtcNow -ge $nextActivityCheck)) {
+                    $blocker = Get-UpdateDownloadBlocker $target.Path
+                    if (-not $checkedDownloads -and $blocker.Status -eq 'Busy') {
+                        Write-CleanupStatus "$($blocker.Reason) Checking once more in two seconds..."
+                        Start-Sleep -Seconds 2
+                        $blocker = Get-UpdateDownloadBlocker $target.Path
+                    }
+                    if ($blocker) {
+                        $downloadReport.Status = $blocker.Status
+                        throw $blocker.Reason
+                    }
+                    $checkedDownloads = $true
+                    $nextActivityCheck = [datetime]::UtcNow.AddSeconds(2)
+                } elseif ($target.BrowserProcess -and [datetime]::UtcNow -ge $nextActivityCheck) {
                     Assert-CleanupTargetIdle $target
                     $nextActivityCheck = [datetime]::UtcNow.AddSeconds(2)
                 }
@@ -199,11 +262,26 @@ function Invoke-QuickCleanup {
                     Remove-Item -LiteralPath $current.FullName -Force:$target.Force
                     $removed++
                     $bytes += $size
+                    if ($target.UpdateDownloads) {
+                        $downloadReport.FilesRemoved++
+                        $downloadReport.FileBytesRemoved += $size
+                    }
                 } catch {
                     $issues.Add($_.Exception.Message)
                 }
             }
+            if ($target.UpdateDownloads) {
+                $downloadReport.Status = if ($issues.Count -gt $issuesBeforeTarget) { 'Partial' }
+                elseif ($downloadReport.Candidates -eq 0) { 'NoEligibleFiles' }
+                elseif ($Apply) { 'Completed' }
+                else { 'Preview' }
+                if ($downloadReport.Status -eq 'Partial') { $downloadReport.Reason = $issues[$issuesBeforeTarget] }
+            }
         } catch {
+            if ($target.UpdateDownloads) {
+                if ($downloadReport.Status -eq 'NotFound') { $downloadReport.Status = 'CheckFailed' }
+                $downloadReport.Reason = $_.Exception.Message
+            }
             $issue = "$($target.Name): $($_.Exception.Message)"
             $issues.Add($issue)
             Write-CleanupStatus $issue
@@ -217,6 +295,7 @@ function Invoke-QuickCleanup {
         FileBytesRemoved = $bytes
         IssueCount = $issues.Count
         FirstIssue = if ($issues.Count -gt 0) { $issues[0] } else { $null }
+        WindowsUpdateDownloads = $downloadReport
     }
 }
 
@@ -264,9 +343,7 @@ function Invoke-AutoDiskCleanup {
                 }
                 if ($entry.Key -eq 'Update Cleanup') {
                     $servicing = Get-Process -Name TiWorker, MoUsoCoreWorker -ErrorAction SilentlyContinue
-                    $restartPending = (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
-                        (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
-                    if ($servicing -or $restartPending) {
+                    if ($servicing -or (Test-UpdateRestartPending)) {
                         throw 'Windows Update Cleanup skipped because servicing is active or an update restart is pending.'
                     }
                 }
@@ -333,7 +410,10 @@ $ownsMutex = $false
 $reportStream = $null
 try {
     if ($ResultPath) { $reportStream = [IO.File]::Open($ResultPath, 'CreateNew', 'Write', 'None') }
-    if ($ShowWindow) { Show-TunePilotBanner }
+    if ($ShowWindow) {
+        . (Join-Path $PSScriptRoot 'Show-TunePilotBanner.ps1')
+        Show-TunePilotBanner
+    }
     if ($Apply) {
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         $principal = [Security.Principal.WindowsPrincipal]::new($identity)
