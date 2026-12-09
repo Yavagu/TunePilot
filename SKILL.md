@@ -1,6 +1,6 @@
 ---
 name: windows-optimizer-mini
-description: Optimize a local Windows PC with a verified restore point, a workload picker, and shared temporary-file cleanup.
+description: Optimize a local Windows PC with a verified restore point, a workload picker, cleanup, and an app keep list. Reinstall apps removed by the optimizer.
 ---
 
 # Windows Optimizer Mini
@@ -42,8 +42,28 @@ Use the verified restore point from Step 1. If it is missing, ask the user to ru
 
 The launcher uses one native Windows elevation prompt for both cleanups and opens a visible PowerShell 5.1 window titled **TunePilot Helper**. The helper draws its green ASCII banner one line at a time and reports progress in the same window. For a preview, run [Invoke-SharedCleanup.ps1](scripts/Invoke-SharedCleanup.ps1) without `-Apply`. Preserve the host's PowerShell policy and report any block.
 
-Quick Cleanup covers eligible files at least two days old in the Temp folders, Windows Update downloads, Edge and Chrome default-profile caches, and Explorer databases. It also covers Prefetch files, crash dumps, and selected Windows and Internet cache logs at least 14 days old. Browser caches require the corresponding browser to be closed. Update downloads are deferred while Windows Update, BITS, or Windows Modules Installer is running. The helper skips linked folders and files that fail the lock check.
+Quick Cleanup includes read-only, hidden, and system-marked files in the Temp folders once both creation and last modification are at least two days old. It skips links and files that fail the lock check. The two-day cutoff also applies to eligible Windows Update downloads, Edge and Chrome default-profile caches, and Explorer databases. Prefetch, crash dumps, and selected Windows and Internet cache logs use 14 days. Browser caches require the corresponding browser to be closed. Update downloads are deferred while Windows Update, BITS, or Windows Modules Installer is running.
 
 The helper preserves the Windows user `Caches` directory, Defender logs, PowerShell command history, and WebCache database transaction logs. It then empties the current user's Recycle Bin and runs Windows Disk Cleanup for **Thumbnail Cache** and **Windows Update Cleanup** with a temporary profile. If Windows servicing is active or an update restart is pending, skip Windows Update Cleanup and report why.
 
 Wait for the same process and report the removed file count and logical size, Recycle Bin status, Disk Cleanup status, and any issue. If interrupted, check the existing result and process before retrying.
+
+## 3. Remove preinstalled apps
+
+For every workload, start as soon as Auto Disk Cleanup returns a result. Stop if shared cleanup was cancelled or blocked. For standalone app removal, verify Step 1 and go straight here. In Windows PowerShell 5.1 under the signed-in user, run [Invoke-TunePilotAppRemoval.ps1](scripts/Invoke-TunePilotAppRemoval.ps1) with `-Phase Automatic -Apply`. The automatic list is in [TunePilotApps.psd1](scripts/TunePilotApps.psd1). Run it without an extra chat confirmation. Use per-command approval if the Codex sandbox blocks Appx or WinGet. Windows may prompt for administrator access for desktop uninstallers.
+
+Then use a normal chat message for the question below. Use `send_message_to_user_async` when available and wait for the reply, or end the turn with the question and resume the optional phase when the user answers.
+
+> PC optimizers often flag the apps below. Which ones do you want to keep? Reply with their names, **Keep all**, or **Keep none**. I’ll remove the other eligible apps on the list.
+>
+> Microsoft 365 / Office Hub, Microsoft Word, Microsoft Excel, Microsoft OneNote, Microsoft Teams, Outlook for Windows, Spotify, Xbox, Paint 3D, Microsoft Paint, Windows Sound Recorder, Microsoft Edge.
+>
+> Keeping Teams also keeps its Outlook meeting add-in and Surface Hub Teams. Keeping Xbox also keeps Game Bar and the Xbox components.
+
+Wait for the user's reply before making optional changes. Resume at the keep list when they reply. Resolve ambiguous names before running. For **Keep all**, skip optional removal. Otherwise run the same script with `-Phase Optional -Apply -Keep @('Microsoft Teams', 'Xbox')` using the exact names they chose, or `-Phase Optional -Apply -KeepNone` for an explicit **Keep none**. A blank or cancelled reply leaves the optional apps installed. When launching a separate Windows PowerShell process, pass arrays inside a PowerShell command.
+
+Summarize removed apps and anything skipped or failed. Windows-protected packages, AppLocker, and bundled desktop Office apps have no standalone uninstall in this flow. Give the removal journal path for each applied phase. Running either phase without `-Apply` previews it.
+
+### Reinstall an app
+
+Find the user's requested app in the removal journals under `%LOCALAPPDATA%\TunePilot\AppRemoval`. Run [Restore-TunePilotApps.ps1](scripts/Restore-TunePilotApps.ps1) with `-Journal <path> -App @('<app name>') -Apply`. Use `-All` only when asked to restore everything in that journal. The script first tries the locally staged package, then verified Store or WinGet installers where available. Report any Store or publisher recovery step still required. Reinstallation restores the app, with local data and settings depending on the app and its sync or backup.

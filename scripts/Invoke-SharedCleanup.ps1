@@ -51,10 +51,11 @@ function Test-LocalCleanupFolder {
 }
 
 function Test-OldCleanupFile {
-    param([IO.FileInfo] $File, [datetime] $Cutoff, [string] $Pattern)
+    param([IO.FileInfo] $File, [datetime] $Cutoff, $Target)
 
-    $protectedAttributes = [IO.FileAttributes]'ReparsePoint, ReadOnly, System, Hidden'
-    return ($File.Name -like $Pattern -and
+    $protectedAttributes = [IO.FileAttributes]::ReparsePoint
+    if (-not $Target.Force) { $protectedAttributes = $protectedAttributes -bor [IO.FileAttributes]'ReadOnly, System, Hidden' }
+    return ($File.Name -like $Target.Pattern -and
         $File.CreationTimeUtc -le $Cutoff -and $File.LastWriteTimeUtc -le $Cutoff -and
         -not ($File.Attributes -band $protectedAttributes))
 }
@@ -62,7 +63,7 @@ function Test-OldCleanupFile {
 function New-CleanupTarget {
     param(
         [string] $Name, [string] $Path, [string] $Pattern = '*', [int] $Days = 2,
-        [switch] $Recursive, [string] $BrowserProcess, [switch] $UpdateDownloads
+        [switch] $Recursive, [string] $BrowserProcess, [switch] $UpdateDownloads, [switch] $Force
     )
 
     [pscustomobject]@{
@@ -73,6 +74,7 @@ function New-CleanupTarget {
         Recursive = $Recursive.IsPresent
         BrowserProcess = $BrowserProcess
         UpdateDownloads = $UpdateDownloads.IsPresent
+        Force = $Force.IsPresent
     }
 }
 
@@ -98,7 +100,7 @@ function Get-QuickCleanupTargets {
             $tempRoots.Add($configuredTemp)
         }
     }
-    foreach ($root in $tempRoots) { New-CleanupTarget "Temp ($root)" $root -Recursive }
+    foreach ($root in $tempRoots) { New-CleanupTarget "Temp ($root)" $root -Recursive -Force }
 
     if ($local) {
         New-CleanupTarget 'Application crash dumps' (Join-Path $local 'CrashDumps') -Pattern '*.dmp' -Days 14
@@ -140,6 +142,8 @@ function Assert-CleanupTargetIdle {
 function Get-CleanupFiles {
     param($Target, [Collections.Generic.List[string]] $Issues)
 
+    $protectedAttributes = [IO.FileAttributes]::ReparsePoint
+    if (-not $Target.Force) { $protectedAttributes = $protectedAttributes -bor [IO.FileAttributes]'System, Hidden' }
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push($Target.Path)
     while ($pending.Count -gt 0) {
@@ -150,7 +154,7 @@ function Get-CleanupFiles {
             continue
         }
         foreach ($entry in $entries) {
-            if ($entry.Attributes -band [IO.FileAttributes]'ReparsePoint, Hidden, System') { continue }
+            if ($entry.Attributes -band $protectedAttributes) { continue }
             if ($entry -is [IO.FileInfo]) { $entry }
             elseif ($Target.Recursive -and $entry -is [IO.DirectoryInfo]) {
                 $pending.Push($entry.FullName)
@@ -177,7 +181,7 @@ function Invoke-QuickCleanup {
             $nextActivityCheck = [datetime]::UtcNow.AddSeconds(2)
             Get-CleanupFiles $target $issues | ForEach-Object {
                 $file = $_
-                if (-not (Test-OldCleanupFile $file $cutoff $target.Pattern)) { return }
+                if (-not (Test-OldCleanupFile $file $cutoff $target)) { return }
                 $eligible++
                 if (-not $Apply) { return }
                 if (($target.BrowserProcess -or $target.UpdateDownloads) -and [datetime]::UtcNow -ge $nextActivityCheck) {
@@ -188,11 +192,11 @@ function Invoke-QuickCleanup {
                 try {
                     if (-not (Test-LocalCleanupFolder $file.DirectoryName)) { throw 'The cleanup folder changed during cleanup.' }
                     $current = Get-Item -LiteralPath $file.FullName -Force
-                    if (-not ($current -is [IO.FileInfo] -and (Test-OldCleanupFile $current $cutoff $target.Pattern))) { return }
+                    if (-not ($current -is [IO.FileInfo] -and (Test-OldCleanupFile $current $cutoff $target))) { return }
                     $size = $current.Length
                     $probe = [IO.File]::Open($current.FullName, 'Open', 'Read', 'None')
                     $probe.Dispose()
-                    Remove-Item -LiteralPath $current.FullName
+                    Remove-Item -LiteralPath $current.FullName -Force:$target.Force
                     $removed++
                     $bytes += $size
                 } catch {
