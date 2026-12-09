@@ -231,8 +231,11 @@ function Invoke-AutoDiskCleanup {
     $systemDirectory = [Environment]::SystemDirectory
     $executable = Join-Path $systemDirectory 'cleanmgr.exe'
     $volumeCaches = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
-    $handler = 'Thumbnail Cache'
-    $clsid = '{889900c3-59f3-4c2f-ae21-a409ea01e605}'
+    $handlers = [ordered]@{
+        'Thumbnail Cache' = @{ Name = 'Thumbnail Cache'; ClassId = '{889900c3-59f3-4c2f-ae21-a409ea01e605}'; Dll = 'thumbcache.dll' }
+        'Update Cleanup' = @{ Name = 'Windows Update Cleanup'; ClassId = '{606B3777-3051-401F-974A-E66ACA82A3A3}'; Dll = 'scavengeui.dll' }
+    }
+    $selected = [ordered]@{}
     $issues = [Collections.Generic.List[string]]::new()
     $created = @{}
     $profile = $null
@@ -241,15 +244,35 @@ function Invoke-AutoDiskCleanup {
     try {
         if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'Disk Cleanup is unavailable.' }
         $registrations = @(Get-ChildItem -LiteralPath $volumeCaches)
-        $thumbnail = $registrations | Where-Object PSChildName -EQ $handler
-        if (-not $thumbnail -or $thumbnail.GetValue('') -ne $clsid) { throw 'The Windows Thumbnail Cache handler could not be verified.' }
-        $comPath = "SOFTWARE\Classes\CLSID\$clsid\InProcServer32"
-        $server = (Get-Item -LiteralPath "HKLM:\$comPath").GetValue('')
-        if ($server -ne (Join-Path $systemDirectory 'thumbcache.dll') -or (Test-Path -LiteralPath "HKCU:\$comPath")) {
-            throw 'The Thumbnail Cache handler does not use the expected Windows component.'
+        foreach ($entry in $handlers.GetEnumerator()) {
+            $handler = $entry.Value
+            try {
+                $registration = $registrations | Where-Object PSChildName -EQ $entry.Key
+                if (-not $registration -or $registration.GetValue('') -ne $handler.ClassId) {
+                    throw "$($handler.Name) is unavailable or could not be verified."
+                }
+                $comPath = "SOFTWARE\Classes\CLSID\$($handler.ClassId)"
+                $server = (Get-Item -LiteralPath "HKLM:\$comPath\InProcServer32").GetValue('')
+                $expectedServer = Join-Path $systemDirectory $handler.Dll
+                if ($server -ne $expectedServer -or -not (Test-Path -LiteralPath $expectedServer -PathType Leaf) -or
+                    (Test-Path -LiteralPath "HKCU:\$comPath")) {
+                    throw "$($handler.Name) does not use the expected Windows component."
+                }
+                if ($entry.Key -eq 'Update Cleanup') {
+                    $servicing = Get-Process -Name TiWorker, MoUsoCoreWorker -ErrorAction SilentlyContinue
+                    $restartPending = (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                        (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+                    if ($servicing -or $restartPending) {
+                        throw 'Windows Update Cleanup skipped because servicing is active or an update restart is pending.'
+                    }
+                }
+                $selected[$entry.Key] = $handler.Name
+            } catch {
+                $issues.Add($_.Exception.Message)
+            }
         }
 
-        if ($Apply) {
+        if ($Apply -and $selected.Count -gt 0) {
             if (Get-Process -Name cleanmgr -ErrorAction SilentlyContinue) { throw 'Disk Cleanup is already running.' }
             $used = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($key in $registrations) {
@@ -260,7 +283,7 @@ function Invoke-AutoDiskCleanup {
             $profile = "StateFlags$number"
 
             foreach ($key in $registrations) {
-                $selection = if ($key.PSChildName -eq $handler) { 2 } else { 0 }
+                $selection = if ($selected.Contains($key.PSChildName)) { 2 } else { 0 }
                 New-ItemProperty -LiteralPath $key.PSPath -Name $profile -PropertyType DWord -Value $selection | Out-Null
                 $created[$key.PSPath] = $selection
             }
@@ -271,14 +294,11 @@ function Invoke-AutoDiskCleanup {
                     throw 'The temporary Disk Cleanup selection changed before launch.'
                 }
             }
-            if ((Get-Item -LiteralPath $thumbnail.PSPath).GetValue($profile, -1) -ne 2) {
-                throw 'The Thumbnail Cache category could not be enabled.'
-            }
-
+            Write-CleanupStatus "Running Windows Disk Cleanup for $($selected.Values -join ' and ')..."
             $process = Start-Process -FilePath $executable -ArgumentList "/sagerun:$number" -WindowStyle Hidden -PassThru -Wait
             if ($process.ExitCode -ne 0) { throw "Disk Cleanup exited with code $($process.ExitCode)." }
             $status = 'Completed'
-        } else {
+        } elseif ($selected.Count -gt 0) {
             $status = 'Preview'
         }
     } catch {
@@ -297,7 +317,7 @@ function Invoke-AutoDiskCleanup {
 
     [pscustomobject]@{
         Status = if ($issues.Count -gt 0 -and $null -ne $profile) { 'Partial' } else { $status }
-        Category = $handler
+        Category = $selected.Values -join ', '
         IssueCount = $issues.Count
         FirstIssue = if ($issues.Count -gt 0) { $issues[0] } else { $null }
     }
@@ -340,8 +360,8 @@ try {
         $result.RecycleBin = [ordered]@{ Status = 'Partial'; Error = $_.Exception.Message }
         Write-CleanupStatus "Recycle Bin: $($_.Exception.Message)"
     }
-    if ($Apply) { Write-CleanupStatus 'Auto Disk Cleanup starting. Category: Thumbnail Cache.' }
     $result.AutoDiskCleanup = Invoke-AutoDiskCleanup -Apply:$Apply
+    if ($result.AutoDiskCleanup.FirstIssue) { Write-CleanupStatus $result.AutoDiskCleanup.FirstIssue }
     $result.Status = if ($result.QuickCleanup.IssueCount -gt 0 -or $result.RecycleBin.Error -or $result.AutoDiskCleanup.IssueCount -gt 0) {
         'Partial'
     } elseif ($Apply) { 'Completed' } else { 'Preview' }
